@@ -48,40 +48,37 @@ public class CatalogServiceApp {
     }
 
     public Javalin createHttpApp() {
-        Javalin app = Javalin.create();
+        return Javalin.create(cfg -> {
+            cfg.routes.get("/health", ctx -> ctx.json(Map.of("status", "UP", "service", "catalog-service")));
+            cfg.routes.get("/catalog", ctx -> ctx.json(new ArrayList<>(catalogStore.values())));
+            cfg.routes.get("/catalog/search", ctx -> {
+                String q = ctx.queryParam("q");
+                String isbn = ctx.queryParam("isbn");
+                String query = (isbn != null && !isbn.isBlank()) ? "isbn:" + isbn.trim() : (q == null ? "java" : q.trim());
 
-        app.get("/health", ctx -> ctx.json(Map.of("status", "UP", "service", "catalog-service")));
+                String url = "https://openlibrary.org/search.json?q=" + URLEncoder.encode(query, StandardCharsets.UTF_8) + "&limit=5";
+                HttpRequest req = HttpRequest.newBuilder(URI.create(url)).GET().build();
+                HttpResponse<String> resp = httpClient.send(req, HttpResponse.BodyHandlers.ofString());
 
-        app.get("/catalog", ctx -> ctx.json(new ArrayList<>(catalogStore.values())));
-
-        // Builder-style query assembly inline in v1 (refactor candidate)
-        app.get("/catalog/search", ctx -> {
-            String q = ctx.queryParam("q");
-            String isbn = ctx.queryParam("isbn");
-            String query = (isbn != null && !isbn.isBlank()) ? "isbn:" + isbn.trim() : (q == null ? "java" : q.trim());
-
-            String url = "https://openlibrary.org/search.json?q=" + URLEncoder.encode(query, StandardCharsets.UTF_8) + "&limit=5";
-            HttpRequest req = HttpRequest.newBuilder(URI.create(url)).GET().build();
-            HttpResponse<String> resp = httpClient.send(req, HttpResponse.BodyHandlers.ofString());
-
-            JsonNode root = mapper.readTree(resp.body());
-            JsonNode docs = root.path("docs");
-            List<CatalogBook> results = new ArrayList<>();
-            if (docs.isArray()) {
-                for (JsonNode doc : docs) {
-                    CatalogBook book = adapter.adaptDoc(doc, isbn);
-                    if (!book.isbn().isBlank()) {
-                        catalogStore.put(book.isbn(), book);
+                JsonNode root = mapper.readTree(resp.body());
+                JsonNode docs = root.path("docs");
+                List<CatalogBook> results = new ArrayList<>();
+                if (docs.isArray()) {
+                    for (JsonNode doc : docs) {
+                        CatalogBook book = adapter.adaptDoc(doc, isbn);
+                        if (!book.isbn().isBlank()) {
+                            catalogStore.put(book.isbn(), book);
+                        }
+                        results.add(book);
+                        eventSender.accept("book.enriched", mapper.writeValueAsString(book));
                     }
-                    results.add(book);
-                    eventSender.accept("book.enriched", mapper.writeValueAsString(book));
                 }
-            }
-            ctx.json(results);
+                ctx.json(results);
+            });
         });
-
-        return app;
     }
+
+
 
     public static void main(String[] args) {
         int port = Integer.parseInt(System.getenv().getOrDefault("PORT", "7002"));

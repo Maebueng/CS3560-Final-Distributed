@@ -64,20 +64,22 @@ public class ActivityServiceApp {
     }
 
     public Javalin createHttpApp() {
-        Javalin app = Javalin.create();
-        app.get("/health", ctx -> ctx.json(Map.of("status", "UP", "service", "activity-service")));
-        app.get("/stats", ctx -> {
-            StatsSummary summary = currentStats();
-            String format = Optional.ofNullable(ctx.queryParam("format")).orElse("");
-            String accept = Optional.ofNullable(ctx.header("Accept")).orElse("");
-            if ("xml".equalsIgnoreCase(format) || accept.contains("xml")) {
-                ctx.contentType("application/xml").result(xmlMapper.writeValueAsString(summary));
-            } else {
-                ctx.json(summary);
-            }
+        return Javalin.create(cfg -> {
+            cfg.routes.get("/health", ctx -> ctx.json(Map.of("status", "UP", "service", "activity-service")));
+            cfg.routes.get("/stats", ctx -> {
+                StatsSummary summary = currentStats();
+                String format = Optional.ofNullable(ctx.queryParam("format")).orElse("");
+                String accept = Optional.ofNullable(ctx.header("Accept")).orElse("");
+                if ("xml".equalsIgnoreCase(format) || accept.contains("xml")) {
+                    ctx.contentType("application/xml").result(xmlMapper.writeValueAsString(summary));
+                } else {
+                    ctx.json(summary);
+                }
+            });
         });
-        return app;
     }
+
+
 
     public static void main(String[] args) throws Exception {
         String host = System.getenv().getOrDefault("RABBITMQ_HOST", "localhost");
