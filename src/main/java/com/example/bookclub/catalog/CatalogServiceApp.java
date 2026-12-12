@@ -15,26 +15,6 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.BiConsumer;
 
 public class CatalogServiceApp {
-    public record CatalogBook(String isbn, String title, String author, int pageCount) {}
-
-    // Adapter pattern: adapts Open Library search JSON node into CatalogBook
-    public static class OpenLibraryBookAdapter {
-        public CatalogBook adaptDoc(JsonNode doc, String fallbackIsbn) {
-            String title = doc.path("title").asText("Unknown Title");
-            String author = "Unknown Author";
-            if (doc.has("author_name") && doc.get("author_name").isArray() && !doc.get("author_name").isEmpty()) {
-                author = doc.get("author_name").get(0).asText("Unknown Author");
-            }
-            int pages = doc.path("number_of_pages_median").asInt(
-                    doc.path("number_of_pages").asInt(0)
-            );
-            String isbn = fallbackIsbn;
-            if ((isbn == null || isbn.isBlank()) && doc.has("isbn") && doc.get("isbn").isArray() && !doc.get("isbn").isEmpty()) {
-                isbn = doc.get("isbn").get(0).asText();
-            }
-            return new CatalogBook(isbn == null ? "" : isbn, title, author, pages);
-        }
-    }
 
     private final Map<String, CatalogBook> catalogStore = new ConcurrentHashMap<>();
     private final HttpClient httpClient;
