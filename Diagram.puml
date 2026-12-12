@@ -2,22 +2,135 @@
 skinparam classAttributeIconSize 0
 skinparam packageStyle rectangle
 
-package "services & cli" {
-  class ShelvesApiApp {
-    + {static} EXCHANGE_NAME: String
-    - shelves: Map<String, ShelfEntry>
-    - reviews: Map<String, List<ReviewEntry>>
-    - eventFactory: EventFactory
-    - publisher: Consumer<DomainEvent>
+package "catalog" {
+  class CatalogServiceApp {
+    - catalogStore: Map<String, CatalogBook>
+    - httpClient: HttpClient
+    - mapper: ObjectMapper
+    - adapter: OpenLibraryBookAdapter
+    - eventSender: BiConsumer<String, String>
     + createHttpApp(): Javalin
     + {static} main(args: String[]): void
   }
 
+  class CatalogBook <<record>> {
+    + isbn(): String
+    + title(): String
+    + author(): String
+    + pageCount(): int
+  }
+
+  class OpenLibraryBookAdapter {
+    + adaptDoc(doc: JsonNode, fallbackIsbn: String): CatalogBook
+  }
+
+  class OpenLibraryQueryBuilder {
+    - isbn: String
+    - title: String
+    - author: String
+    - freeText: String
+    - limit: int
+    + isbn(isbn: String): OpenLibraryQueryBuilder
+    + title(title: String): OpenLibraryQueryBuilder
+    + author(author: String): OpenLibraryQueryBuilder
+    + query(freeText: String): OpenLibraryQueryBuilder
+    + limit(limit: int): OpenLibraryQueryBuilder
+    + buildQueryString(): String
+    + buildSearchUrl(): String
+  }
+}
+
+package "shelves" {
+  class ShelvesApiApp {
+    + {static} EXCHANGE_NAME: String
+    - shelfService: ShelfService
+    + createHttpApp(): Javalin
+    + {static} main(args: String[]): void
+  }
+
+  class ShelfService {
+    - shelves: Map<String, ShelfEntry>
+    - reviews: Map<String, List<ReviewEntry>>
+    - eventFactory: EventFactory
+    - publisher: Consumer<DomainEvent>
+    - mapper: ObjectMapper
+    + listRanked(sort: String): List<ShelfEntry>
+    + addOrUpdateShelf(body: Map<?, ?>): ShelfEntry
+    + updateProgress(bookId: String, body: Map<?, ?>): ShelfEntry
+    + addReview(body: Map<?, ?>): ReviewEntry
+  }
+
+  package "model" {
+    class BookMetadata <<record>>
+    class DomainEvent <<record>>
+    class ReviewEntry <<record>>
+    class ShelfEntry <<record>> {
+      + progressPercent(): double
+    }
+  }
+
+  package "patterns" {
+    interface BookRankingStrategy {
+      + rank(entries: List<ShelfEntry>): List<ShelfEntry>
+    }
+
+    class ByProgressStrategy implements BookRankingStrategy
+    class ByRatingStrategy implements BookRankingStrategy
+
+    class EventFactory {
+      + shelfUpdated(bookId: String, payloadJson: String): DomainEvent
+      + reviewPosted(bookId: String, payloadJson: String): DomainEvent
+      + bookEnriched(isbn: String, payloadJson: String): DomainEvent
+    }
+
+    class ReviewBuilder {
+      - bookId: String
+      - reviewer: String
+      - rating: int
+      - comment: String
+      + bookId(bookId: String): ReviewBuilder
+      + reviewer(reviewer: String): ReviewBuilder
+      + rating(rating: int): ReviewBuilder
+      + comment(comment: String): ReviewBuilder
+      + build(): ReviewEntry
+    }
+  }
+
+  package "state & validation" {
+    interface ShelfStatusState <<sealed>> {
+      + name(): String
+      + transitionTo(targetStatus: String): ShelfStatusState
+      + normalizePageOnTransition(currentPage: int, totalPages: int): int
+    }
+
+    class WantToReadState implements ShelfStatusState
+    class ReadingState implements ShelfStatusState
+    class FinishedState implements ShelfStatusState
+
+    abstract class "ValidationHandler<T>" as ValidationHandler {
+      - next: ValidationHandler<T>
+      + linkWith(next: ValidationHandler<T>): ValidationHandler<T>
+      + validate(input: T): void
+      # {abstract} check(input: T): void
+    }
+
+    class ShelfUpdatePayload <<record>>
+    class ReviewPayload <<record>>
+
+    class PageProgressValidator extends ValidationHandler
+    class ShelfStateValidator extends ValidationHandler
+    class RatingRangeValidator extends ValidationHandler
+  }
+}
+
+package "activity" {
   class ActivityServiceApp {
     - enrichedCount: AtomicInteger
     - shelfUpdateCount: AtomicInteger
     - reviewCount: AtomicInteger
     - activityLog: List<ActivityRecord>
+    - jsonMapper: ObjectMapper
+    - xmlMapper: XmlMapper
     + handleEvent(routingKey: String, rawJson: String): void
     + currentStats(): StatsSummary
     + createHttpApp(): Javalin
@@ -26,21 +139,9 @@ package "services & cli" {
 
   class ActivityRecord <<record>>
   class StatsSummary <<record>>
+}
 
-  class CatalogServiceApp {
-    - catalogStore: Map<String, CatalogBook>
-    - httpClient: HttpClient
-    - adapter: OpenLibraryBookAdapter
-    - eventSender: BiConsumer<String, String>
-    + createHttpApp(): Javalin
-    + {static} main(args: String[]): void
-  }
-
-  class CatalogBook <<record>>
-  class OpenLibraryBookAdapter {
-    + adaptDoc(doc: JsonNode, fallbackIsbn: String): CatalogBook
-  }
-
+package "cli" {
   class TerminalCliApp {
     + {static} main(args: String[]): void
     - {static} sendGet(client: HttpClient, url: String): void
@@ -48,90 +149,30 @@ package "services & cli" {
   }
 }
 
-package "shelves: domain & patterns" {
-  class BookMetadata <<record>>
-  class DomainEvent <<record>>
-  class ReviewEntry <<record>>
-
-  class ShelfEntry <<record>> {
-    + progressPercent(): double
-  }
-
-  interface BookRankingStrategy {
-    + rank(entries: List<ShelfEntry>): List<ShelfEntry>
-  }
-
-  class ByProgressStrategy implements BookRankingStrategy
-  class ByRatingStrategy implements BookRankingStrategy
-
-  class EventFactory {
-    + shelfUpdated(bookId: String, payloadJson: String): DomainEvent
-    + reviewPosted(bookId: String, payloadJson: String): DomainEvent
-    + bookEnriched(isbn: String, payloadJson: String): DomainEvent
-  }
-
-  class ReviewBuilder {
-    - bookId: String
-    - reviewer: String
-    - rating: int
-    - comment: String
-    + bookId(bookId: String): ReviewBuilder
-    + reviewer(reviewer: String): ReviewBuilder
-    + rating(rating: int): ReviewBuilder
-    + comment(comment: String): ReviewBuilder
-    + build(): ReviewEntry
-  }
-}
-
-package "shelves: state & validation" {
-  interface ShelfStatusState <<sealed>> {
-    + name(): String
-    + transitionTo(targetStatus: String): ShelfStatusState
-    + normalizePageOnTransition(currentPage: int, totalPages: int): int
-  }
-
-  class WantToReadState implements ShelfStatusState
-  class ReadingState implements ShelfStatusState
-  class FinishedState implements ShelfStatusState
-
-  abstract class "ValidationHandler<T>" as ValidationHandler {
-    - next: ValidationHandler<T>
-    + linkWith(next: ValidationHandler<T>): ValidationHandler<T>
-    + validate(input: T): void
-    # {abstract} check(input: T): void
-  }
-  class ShelfUpdatePayload <<record>>
-  class ReviewPayload <<record>>
-
-  class PageProgressValidator extends ValidationHandler
-  class ShelfStateValidator extends ValidationHandler
-  class RatingRangeValidator extends ValidationHandler
-}
-
-ShelvesApiApp *-- ShelfEntry : shelves
-ShelvesApiApp *-- ReviewEntry : reviews
-ShelvesApiApp *-- EventFactory : eventFactory
-ShelvesApiApp ..> BookRankingStrategy : uses
-ShelvesApiApp ..> ValidationHandler : chains & validates
-ShelvesApiApp ..> ShelfUpdatePayload : validates
-ShelvesApiApp ..> ReviewPayload : validates
-ShelvesApiApp ..> ShelfStatusState : transitions
-ShelvesApiApp ..> ReviewBuilder : builds
-ShelvesApiApp ..> DomainEvent : publishes
-
-ActivityServiceApp *-- ActivityRecord : recentActivity
-ActivityServiceApp ..> StatsSummary : creates
-StatsSummary *-- ActivityRecord : recentActivity
-
 CatalogServiceApp *-- CatalogBook : catalogStore
 CatalogServiceApp *-- OpenLibraryBookAdapter : adapter
+CatalogServiceApp ..> OpenLibraryQueryBuilder : builds URL
 OpenLibraryBookAdapter ..> CatalogBook : adapts to
+
+ShelvesApiApp *-- ShelfService : shelfService
+ShelfService *-- ShelfEntry : shelves
+ShelfService *-- ReviewEntry : reviews
+ShelfService *-- EventFactory : eventFactory
+ShelfService ..> BookRankingStrategy : uses
+ShelfService ..> ValidationHandler : chains & validates
+ShelfService ..> ShelfUpdatePayload : validates
+ShelfService ..> ReviewPayload : validates
+ShelfService ..> ShelfStatusState : transitions
+ShelfService ..> ReviewBuilder : builds
+ShelfService ..> DomainEvent : publishes
+
+ActivityServiceApp *-- ActivityRecord : activityLog
+ActivityServiceApp ..> StatsSummary : creates
+StatsSummary *-- ActivityRecord : recentActivity
 
 BookRankingStrategy <|.. ByProgressStrategy
 BookRankingStrategy <|.. ByRatingStrategy
 BookRankingStrategy ..> ShelfEntry : ranks
-ByRatingStrategy ..> DomainEvent : imports
-ByRatingStrategy ..> ReviewEntry : imports
 
 EventFactory ..> DomainEvent : creates
 ReviewBuilder ..> ReviewEntry : builds
