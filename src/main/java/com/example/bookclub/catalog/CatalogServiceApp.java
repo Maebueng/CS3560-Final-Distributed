@@ -2,16 +2,20 @@ package com.example.bookclub.catalog;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.rabbitmq.client.Channel;
+import com.rabbitmq.client.Connection;
+import com.rabbitmq.client.ConnectionFactory;
 import io.javalin.Javalin;
 
+import java.io.IOException;
 import java.net.URI;
-import java.net.URLEncoder;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.TimeoutException;
 import java.util.function.BiConsumer;
 
 public class CatalogServiceApp {
@@ -32,11 +36,15 @@ public class CatalogServiceApp {
             cfg.routes.get("/health", ctx -> ctx.json(Map.of("status", "UP", "service", "catalog-service")));
             cfg.routes.get("/catalog", ctx -> ctx.json(new ArrayList<>(catalogStore.values())));
             cfg.routes.get("/catalog/search", ctx -> {
-                String q = ctx.queryParam("q");
                 String isbn = ctx.queryParam("isbn");
-                String query = (isbn != null && !isbn.isBlank()) ? "isbn:" + isbn.trim() : (q == null ? "java" : q.trim());
+                String url = new OpenLibraryQueryBuilder()
+                        .isbn(isbn)
+                        .title(ctx.queryParam("title"))
+                        .author(ctx.queryParam("author"))
+                        .query(ctx.queryParam("q"))
+                        .limit(5)
+                        .buildSearchUrl();
 
-                String url = "https://openlibrary.org/search.json?q=" + URLEncoder.encode(query, StandardCharsets.UTF_8) + "&limit=5";
                 HttpRequest req = HttpRequest.newBuilder(URI.create(url)).GET().build();
                 HttpResponse<String> resp = httpClient.send(req, HttpResponse.BodyHandlers.ofString());
 
@@ -58,12 +66,41 @@ public class CatalogServiceApp {
         });
     }
 
-
-
-    public static void main(String[] args) {
+    public static void main(String[] args) throws IOException, TimeoutException {
         int port = Integer.parseInt(System.getenv().getOrDefault("PORT", "7002"));
-        new CatalogServiceApp(HttpClient.newHttpClient(), (key, payload) ->
-                System.out.println("[CatalogEvent -> " + key + "] " + payload))
+        String host = System.getenv().getOrDefault("RABBITMQ_HOST", "localhost");
+        String exchange = System.getenv().getOrDefault("RABBITMQ_EXCHANGE", "bookclub.events");
+
+        ConnectionFactory factory = new ConnectionFactory();
+        factory.setHost(host);
+
+        Connection connection = factory.newConnection();
+        Channel channel = connection.createChannel();
+        channel.exchangeDeclare(exchange, "topic", true);
+
+        BiConsumer<String, String> rabbitPublisher = (routingKey, payload) -> {
+            try {
+                channel.basicPublish(
+                        exchange,
+                        routingKey,
+                        null,
+                        payload.getBytes(StandardCharsets.UTF_8)
+                );
+                System.out.println("[CatalogEvent -> " + routingKey + "] " + payload);
+            } catch (Exception e) {
+                System.err.println("Failed to publish event " + routingKey + ": " + e.getMessage());
+            }
+        };
+
+        Runtime.getRuntime().addShutdownHook(new Thread(() -> {
+            try {
+                channel.close();
+                connection.close();
+            } catch (Exception ignored) {
+            }
+        }));
+
+        new CatalogServiceApp(HttpClient.newHttpClient(), rabbitPublisher)
                 .createHttpApp()
                 .start(port);
     }
